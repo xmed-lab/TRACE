@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Reconstruction Viewer</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <!-- Use the stage1-like stylesheet adapted for this page -->
+  <link rel="stylesheet" href="{{ url_for('static', filename='recon_webapp.css') }}">
+</head>
+<body>
+  <div class="controls">
+    <form id="start-form" class="start-form">
+      <div class="form-row">
+        <label>Recon checkpoint (path)</label>
+        <input type="text" name="recon_checkpoint" placeholder="/path/to/recon/checkpoint" required value="{{ config.get('DEFAULTS', {}).get('recon_checkpoint', '') }}">
+      </div>
+      <div class="form-row">
+        <label>Alignment checkpoint (path)</label>
+        <input type="text" name="alignment_checkpoint" placeholder="/path/to/alignment/checkpoint" required value="{{ config.get('DEFAULTS', {}).get('alignment_checkpoint', '') }}">
+      </div>
+      <div class="form-row">
+      <label for="device-input">Device</label>
+        <input 
+          type="text" 
+          id="device-input" 
+          name="device" 
+          list="device-options" 
+          placeholder="Select or type device >>>" 
+          autocomplete="off"
+          value="{{ config.get('DEFAULTS', {}).get('device', '') }}"
+        >
+        <datalist id="device-options">
+          <option value="cuda"></option>
+          <option value="cpu"></option>
+        </datalist>
+      </div>
+      <div class="form-row small">
+        <label>Batch size</label>
+        <input type="number" name="batch_size" value="{{ config.get('DEFAULTS', {}).get('batch_size', '16') }}" min="1">
+      </div>
+      <div class="form-row small">
+        <label>top_k</label>
+        <input type="number" name="top_k" value="{{ config.get('DEFAULTS', {}).get('top_k', '900') }}" min="1">
+      </div>
+      <div class="form-row small">
+        <label>top_p</label>
+        <input type="text" name="top_p" value="{{ config.get('DEFAULTS', {}).get('top_p', '0.95') }}">
+      </div>
+      <div class="form-row small">
+        <label>cfg_scale</label>
+        <input type="text" name="cfg_scale" value="{{ config.get('DEFAULTS', {}).get('cfg_scale', '1.5') }}">
+      </div>
+      <div class="form-actions">
+        <button type="submit" id="start-btn">Start</button>
+        <button type="button" id="stop-btn" disabled>Stop</button>
+        <button type="button" id="refresh-btn">Refresh Images</button>
+        <button type="button" id="export-btn" onclick="window.location='/export'">Export Results</button>
+      </div>
+      <div class="status-inline">Status: <span id="status-text">Idle</span></div>
+    </form>
+  </div>
+
+  <div class="layout">
+    <div class="panel">
+      <h3>Image Pairs</h3>
+      <div id="pairs-grid" class="grid loading">
+        <div class="loading">No results yet. Run inference to populate.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>Selected Pair</h3>
+      <div id="pair-view" class="pair-view">
+        <div class="pair-images">
+          <div class="pair-column">
+            <div class="pair-label">Ground Truth</div>
+            <img id="gt-image" src="" alt="GT" />
+            <div id="gt-path" class="meta"></div>
+          </div>
+          <div class="pair-column">
+            <div class="pair-label">Prediction</div>
+            <img id="gen-image" src="" alt="Gen" />
+            <div id="gen-path" class="meta"></div>
+          </div>
+        </div>
+
+        <div id="metrics-panel">
+          <h4>Per-image metrics</h4>
+          <div id="metrics-loading" class="loading" style="display:none">Computing metrics...</div>
+          <div id="metrics-error" class="meta" style="color:#b00"></div>
+          <table id="metrics-table" style="width:100%; display:none">
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <hr>
+      <div>
+        <h4>Logs</h4>
+        <pre id="log-box" class="log-box">No logs yet.</pre>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function() {
+  const pairsGrid = document.getElementById('pairs-grid');
+  const statusText = document.getElementById('status-text');
+  const refreshBtn = document.getElementById('refresh-btn');
+  const startForm = document.getElementById('start-form');
+  const startBtn = document.getElementById('start-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  const logBox = document.getElementById('log-box');
+
+  let pairs = [];
+  let selectedIndex = -1;
+  let es = null; // EventSource for /stream
+
+  function setStatus(t) { statusText.textContent = t; }
+
+  function encodePath(p) { return encodeURIComponent(p); }
+
+  async function loadPairs() {
+    setStatus('Loading pairs...');
+    pairsGrid.innerHTML = '<div class="loading">Loading...</div>';
+    try {
+      const res = await fetch('/images');
+      if (!res.ok) throw new Error('Failed to fetch /images');
+      const data = await res.json();
+      pairs = data.images || [];
+      renderGrid();
+      setStatus(pairs.length ? `${pairs.length} pairs` : 'No pairs found');
+    } catch (err) {
+      pairs = [];
+      pairsGrid.innerHTML = `<div class="meta">Error loading pairs: ${err.message}</div>`;
+      setStatus('Error');
+    }
+  }
+
+  function renderGrid() {
+    pairsGrid.innerHTML = '';
+    if (!pairs.length) {
+      pairsGrid.innerHTML = '<div class="meta">No images found</div>';
+      return;
+    }
+    pairs.forEach((pair, i) => {
+      const [gtPath, genPath] = pair;
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.dataset.index = i;
+
+      const thumbWrap = document.createElement('div');
+      thumbWrap.style.display = 'flex';
+      thumbWrap.style.gap = '4px';
+      thumbWrap.style.alignItems = 'center';
+
+      const gtThumb = document.createElement('img');
+      gtThumb.src = '/image/' + encodePath(gtPath);
+      gtThumb.alt = 'GT';
+      gtThumb.style.height = '64px';
+      gtThumb.style.objectFit = 'cover';
+      gtThumb.style.flex = '1';
+
+      const genThumb = document.createElement('img');
+      genThumb.src = '/image/' + encodePath(genPath);
+      genThumb.alt = 'Gen';
+      genThumb.style.height = '64px';
+      genThumb.style.objectFit = 'cover';
+      genThumb.style.flex = '1';
+
+      thumbWrap.appendChild(gtThumb);
+      thumbWrap.appendChild(genThumb);
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = `${i}: ${getFilename(gtPath)} / ${getFilename(genPath)}`;
+
+      card.appendChild(thumbWrap);
+      card.appendChild(meta);
+
+      card.addEventListener('click', () => selectPair(i, card));
+      pairsGrid.appendChild(card);
+    });
+  }
+
+  function getFilename(p) { try { return p.split('/').pop(); } catch (e) { return p; } }
+
+  function clearSelection() {
+    const prev = pairsGrid.querySelector('.card.selected');
+    if (prev) prev.classList.remove('selected');
+  }
+
+  async function selectPair(index, cardElem) {
+    if (index < 0 || index >= pairs.length) return;
+    clearSelection();
+    cardElem.classList.add('selected');
+    selectedIndex = index;
+    const [gtPath, genPath] = pairs[index];
+
+    const gtImg = document.getElementById('gt-image');
+    const genImg = document.getElementById('gen-image');
+    document.getElementById('gt-path').textContent = gtPath;
+    document.getElementById('gen-path').textContent = genPath;
+    gtImg.src = '/image/' + encodePath(gtPath);
+    genImg.src = '/image/' + encodePath(genPath);
+
+    // Stop calculating this, some of them are retrieval metrics
+    // which requires more than one sample
+    // await computeMetrics(gtPath, genPath);
+  }
+
+  async function computeMetrics(gtPath, genPath) {
+    const metricsTable = document.getElementById('metrics-table');
+    const metricsBody = metricsTable.querySelector('tbody');
+    const metricsLoading = document.getElementById('metrics-loading');
+    const metricsError = document.getElementById('metrics-error');
+
+    metricsError.textContent = '';
+    metricsBody.innerHTML = '';
+    metricsTable.style.display = 'none';
+    metricsLoading.style.display = 'block';
+
+    try {
+      const res = await fetch('/per_image_metrics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gt_path: gtPath, gen_path: genPath })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({message:'unknown'}));
+        throw new Error(err.message || `Status ${res.status}`);
+      }
+      const data = await res.json();
+      const metrics = data.metrics || {};
+      for (const [k,v] of Object.entries(metrics)) {
+        const row = document.createElement('tr');
+        const ktd = document.createElement('td');
+        ktd.style.padding = '6px';
+        ktd.style.fontWeight = '600';
+        ktd.textContent = k;
+        const vtd = document.createElement('td');
+        vtd.style.padding = '6px';
+        vtd.className = 'score';
+        vtd.textContent = (typeof v === 'number') ? v.toFixed(4) : JSON.stringify(v);
+        row.appendChild(ktd);
+        row.appendChild(vtd);
+        metricsBody.appendChild(row);
+      }
+      metricsLoading.style.display = 'none';
+      metricsTable.style.display = 'table';
+    } catch (err) {
+      metricsLoading.style.display = 'none';
+      metricsError.textContent = 'Failed to compute metrics: ' + err.message;
+    }
+  }
+
+  // Start form submission
+  startForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    startBtn.disabled = true;
+    setStatus('Starting...');
+    logBox.textContent = 'Starting run...\n';
+    const formData = new FormData(startForm);
+
+    try {
+      const res = await fetch('/start', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) {
+        setStatus('Start failed');
+        startBtn.disabled = false;
+        logBox.textContent += `Start error: ${data.message || res.statusText}\n`;
+        return;
+      }
+      setStatus('Started');
+      stopBtn.disabled = false;
+      startBtn.disabled = true;
+      // Begin SSE log streaming
+      startLogStream();
+      // Try loading pairs after short delay
+      setTimeout(loadPairs, 800);
+    } catch (err) {
+      setStatus('Start failed');
+      startBtn.disabled = false;
+      logBox.textContent += `Start exception: ${err.message}\n`;
+    }
+  });
+
+  // Stop button
+  stopBtn.addEventListener('click', async () => {
+    stopBtn.disabled = true;
+    setStatus('Stopping...');
+    try {
+      const res = await fetch('/stop', { method: 'POST' });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) {
+        setStatus('Stop failed');
+        logBox.textContent += `Stop error: ${data.message || res.statusText}\n`;
+        stopBtn.disabled = false;
+        return;
+      }
+      setStatus('Stopped');
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      stopLogStream();
+      // refresh pairs to reflect any results
+      setTimeout(loadPairs, 400);
+    } catch (err) {
+      setStatus('Stop failed');
+      logBox.textContent += `Stop exception: ${err.message}\n`;
+      stopBtn.disabled = false;
+    }
+  });
+
+  refreshBtn.addEventListener('click', loadPairs);
+
+  function startLogStream() {
+    if (es) { es.close(); es = null; }
+    es = new EventSource('/stream');
+    es.onmessage = (ev) => {
+      // append streamed data
+      logBox.textContent += ev.data + '\n';
+      // auto-scroll
+      logBox.scrollTop = logBox.scrollHeight;
+      if (ev.data.includes('[PROCESS ENDED]')) {
+        setStatus('Process ended');
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+        // refresh images + metrics after end
+        setTimeout(loadPairs, 300);
+      }
+    };
+    es.onerror = (err) => {
+      // display error message
+      logBox.textContent += '[Log stream END/error] exiting\n';
+      // exit log stream on error
+      stopLogStream();
+    };
+  }
+  function stopLogStream() { if (es) { es.close(); es = null; } }
+
+  // init
+  loadPairs();
+})();
+</script>
+</body>
+</html>

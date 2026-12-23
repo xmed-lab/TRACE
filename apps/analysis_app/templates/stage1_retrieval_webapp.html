@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stage1 Retrieval Web App</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='stage1_retrieval_webapp.css') }}">
+</head>
+<body>
+  <div class="controls">
+    <label>Top-K: <input id="topk" type="number" min="1" value="{{ default_top_k }}" style="width:80px"></label>
+    <label>High coeff: <input id="wHigh" type="number" step="0.01" value="{{ default_w_high }}" style="width:90px"></label>
+    <label>Low coeff: <input id="wLow" type="number" step="0.01" value="{{ default_w_low }}" style="width:90px"></label>
+    <button id="refresh">Refresh selected retrieval</button>
+    <button id="calcTopAcc">Calculate Top1/5 Acc</button>
+    <span id="status"></span>
+  </div>
+
+  <div class="layout">
+    <div class="panel" id="galleryPanel">
+      <h3>All Images</h3>
+      <div id="gallery" class="grid"></div>
+      <div id="galleryLoading" class="loading">Loading...</div>
+    </div>
+
+    <div class="panel">
+      <h3>Mixed Retrieval Results</h3>
+      <div id="results" class="grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const galleryEl = document.getElementById('gallery');
+    const resultsEl = document.getElementById('results');
+    const statusEl = document.getElementById('status');
+    const galleryPanel = document.getElementById('galleryPanel');
+    const galleryLoading = document.getElementById('galleryLoading');
+
+    let selectedKey = null;
+    let offset = 0;
+    let busy = false;
+    let done = false;
+    const pageSize = 240;
+
+    function makeCard(item, selectable = true) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.dataset.key = item.key;
+      card.innerHTML = `
+        <img loading="lazy" src="${item.url}" alt="${item.key}" />
+        <div class="meta">${item.key}</div>
+        ${item.score !== undefined ? `<div class="score">sim = ${item.score.toFixed(6)}</div>` : ''}
+      `;
+      if (selectable) {
+        card.addEventListener('click', () => onSelect(item.key));
+      }
+      return card;
+    }
+
+    async function loadMoreImages() {
+      if (busy || done) return;
+      busy = true;
+      galleryLoading.style.display = 'block';
+      const res = await fetch(`/api/images?offset=${offset}&limit=${pageSize}`);
+      const data = await res.json();
+      data.items.forEach(item => galleryEl.appendChild(makeCard(item, true)));
+      offset += data.items.length;
+      done = offset >= data.total;
+      galleryLoading.textContent = done ? `Loaded all ${data.total} images` : 'Loading...';
+      busy = false;
+    }
+
+    async function onSelect(key) {
+      selectedKey = key;
+      document.querySelectorAll('#gallery .card').forEach(el => {
+        el.classList.toggle('selected', el.dataset.key === key);
+      });
+      await refreshResults();
+    }
+
+    async function refreshResults() {
+      if (!selectedKey) return;
+      const top_k = parseInt(document.getElementById('topk').value, 10);
+      const w_high = parseFloat(document.getElementById('wHigh').value);
+      const w_low = parseFloat(document.getElementById('wLow').value);
+      statusEl.textContent = `Retrieving for ${selectedKey}...`;
+
+      const res = await fetch('/api/retrieve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: selectedKey, top_k, w_high, w_low })
+      });
+      const data = await res.json();
+
+      resultsEl.innerHTML = '';
+      data.results.forEach(item => resultsEl.appendChild(makeCard(item, false)));
+      statusEl.textContent = `Done: ${data.results.length} mixed results`;
+    }
+
+    async function calculateTopAcc() {
+      const w_high = parseFloat(document.getElementById('wHigh').value);
+      const w_low = parseFloat(document.getElementById('wLow').value);
+      statusEl.textContent = 'Calculating Top1/5 accuracy for all images...';
+
+      const res = await fetch('/api/retrieve_topk_accuracy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ w_high, w_low })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        statusEl.textContent = `Error: ${data.error || 'failed to calculate accuracy'}`;
+        return;
+      }
+
+      statusEl.textContent = `Top1 = ${data.top1_acc.toFixed(4)}, Top5 = ${data.top5_acc.toFixed(4)}`;
+    }
+
+    galleryPanel.addEventListener('scroll', async () => {
+      const nearBottom = galleryPanel.scrollTop + galleryPanel.clientHeight >= galleryPanel.scrollHeight - 250;
+      if (nearBottom) {
+        await loadMoreImages();
+      }
+    });
+
+    document.getElementById('refresh').addEventListener('click', refreshResults);
+    document.getElementById('calcTopAcc').addEventListener('click', calculateTopAcc);
+
+    loadMoreImages();
+  </script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+# Requirement file for conda environment
+# NOTE: please downgrade setuptools to 81.0.0 to launch tensorboard
+#       pip install setuptools==81.0.0
+name: TRACE
+channels:
+    - conda-forge
+    - nvidia
+    - pytorch
+    - defaults
+dependencies:
+    # Python
+    - python=3.12.*
+
+    # Core libraries
+    - numpy>=2.0.0
+    - pandas>=2.2.2
+    - scipy>=1.15.0
+    - scikit-learn>=1.6.0
+    - matplotlib>=3.10.0
+    - tqdm
+
+    - pip
+    - pip:
+        # Install pytorch
+        - torch>=2.6.0
+        - torchvision>=0.17.0
+        - torchaudio>=2.6.0
+        - torchmetrics>=0.11.0
+        - --extra-index-url https://download.pytorch.org/whl/cu126
+
+        # ML
+        - transformers==5.1.0
+        - reformer-pytorch
+
+        # Image processing
+        - open-clip-torch
+        - opencv-python-headless
+        - scikit-image
+
+        # EEG processing
+        - h5py
+        - mne
+        - pyEDFlib
+
+        # Other dependencies
+        - einops        
+        - ptflops
+        - torchinfo
+        - umap-learn
+        - tensorboard
+        # Web app provider (Flask)
+        # NOTE: please install this if you wish to use
+        #       web apps under ./apps
+        - flask
+
+        # clip from openai (https://github.com/openai/CLIP)
+        # for evaluation ONLY
+        - git+https://github.com/openai/CLIP.git
+
+# Create
+# conda env create -f environment.yml
+# Remove
+# conda env remove -n <ENV name>
