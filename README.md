@@ -1,5 +1,7 @@
 # <span style="font-variant: small-caps;">Rethinking EEG-to-Image Decoding</span>: From Fine-Grained Temporal Encoding to Hierarchy-Consistent Design
 
+We have open-sourced the reconstruction images for all subjects on Hugging Face: [![Hugging Face](https://img.shields.io/badge/🤗%20Hugging%20Face-Reconstructions-yellow)](https://huggingface.co/datasets/Yuechen4/TRACE-Reconstructions)
+
 <!-- Overview -->
 ## 🗺️ Overview
 
